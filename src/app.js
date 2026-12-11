@@ -130,9 +130,9 @@ function buildApp() {
   // these payloads (personalInfo was removed from public responses).
   const PUBLIC_CACHE_PATHS = /^\/api\/(portfolio|settings|teaching|research-interests|spoken-languages|gallery(\/\d+)?|education|experience|publications|projects|certifications|awards|activities|courses|blog|references|spotlights|about-pills)(\/\d+)?$/;
   app.use('/api', (req, res, next) => {
-    if (req.method === 'GET' && PUBLIC_CACHE_PATHS.test(req.path)) {
+    if (req.method === 'GET' && PUBLIC_CACHE_PATHS.test(req.originalUrl.split('?')[0])) {
       res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
-    } else if (req.method !== 'GET' || !req.path.startsWith('/api/image/')) {
+    } else if (req.method !== 'GET' || !req.originalUrl.startsWith('/api/image/')) {
       res.setHeader('Cache-Control', 'no-store');
     }
     next();
