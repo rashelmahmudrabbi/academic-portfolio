@@ -69,6 +69,11 @@ function buildApp() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('X-XSS-Protection', '1; mode=block');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.path.startsWith('/admin')) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
     next();
   });
 
@@ -118,10 +123,17 @@ function buildApp() {
     }
   }, 5 * 60 * 1000).unref();
 
-  // Cache-Control for all GET /api/* responses: Ensure immediate live updates
+  // Cache-Control: public read-only GET endpoints get a short CDN cache
+  // (admin edits appear within ~60s; stale-while-revalidate keeps repeat
+  // visits fast during cold starts). Everything else (writes, contact,
+  // CV download, unknown routes) stays no-store. No private data is in
+  // these payloads (personalInfo was removed from public responses).
+  const PUBLIC_CACHE_PATHS = /^\/api\/(portfolio|settings|teaching|research-interests|spoken-languages|gallery(\/\d+)?|education|experience|publications|projects|certifications|awards|activities|courses|blog|references|spotlights|about-pills)(\/\d+)?$/;
   app.use('/api', (req, res, next) => {
-    if (req.method === 'GET') {
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    if (req.method === 'GET' && PUBLIC_CACHE_PATHS.test(req.path)) {
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
+    } else if (req.method !== 'GET' || !req.path.startsWith('/api/image/')) {
+      res.setHeader('Cache-Control', 'no-store');
     }
     next();
   });
@@ -301,8 +313,6 @@ function buildApp() {
         (byEvent[p.event_id] = byEvent[p.event_id] || []).push({ src: p.src, caption: p.caption });
       }
       
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-
       res.json({
         settings: {
           profile: {
@@ -311,8 +321,10 @@ function buildApp() {
             heroStatusText: s.hero_status_text || 'Open to research',
             objective: s.objective || '',
             stats: {
-              publications: s.stat_publications || 0, projects: s.stat_projects || 0,
-              awards: s.stat_awards || 0, certifications: s.stat_certifications || 0,
+              publications: pubRows.length || s.stat_publications || 0,
+              projects: projRows.length || s.stat_projects || 0,
+              awards: awardRows.length || s.stat_awards || 0,
+              certifications: certRows.length || s.stat_certifications || 0,
             },
             socials: {
               github: s.social_github || '', linkedin: s.social_linkedin || '',
@@ -338,17 +350,6 @@ function buildApp() {
               icon: p.icon || 'bi-cpu',
               colorType: p.color_type || 'primary'
             })) : [],
-          },
-          personalInfo: {
-            fatherName: s.father_name || '',
-            motherName: s.mother_name || '',
-            dob: s.dob || '',
-            religion: s.religion || '',
-            nid: s.nid || '',
-            maritalStatus: s.marital_status || '',
-            bloodGroup: s.blood_group || '',
-            nationality: s.nationality || '',
-            address: s.address || s.location || 'Rajshahi, Bangladesh',
           },
           teaching: {
             philosophy: s.teaching_philosophy || '',
@@ -388,7 +389,11 @@ function buildApp() {
           (SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT * FROM spoken_languages ORDER BY sort_order ASC, id ASC) t) AS "langs",
           (SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT * FROM teaching_roles ORDER BY sort_order ASC, id ASC) t) AS "roles",
           (SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT * FROM teaching_areas ORDER BY sort_order ASC, id ASC) t) AS "areas",
-          (SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT * FROM about_pills ORDER BY sort_order ASC, id ASC) t) AS "pillRows"
+          (SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT * FROM about_pills ORDER BY sort_order ASC, id ASC) t) AS "pillRows",
+          (SELECT COUNT(*)::int FROM publications) AS "pubCount",
+          (SELECT COUNT(*)::int FROM projects) AS "projCount",
+          (SELECT COUNT(*)::int FROM awards) AS "awardCount",
+          (SELECT COUNT(*)::int FROM certifications) AS "certCount"
       `;
       const settingsRow = allData.settingsRow || [];
       const s = settingsRow[0] || {};
@@ -421,10 +426,10 @@ function buildApp() {
           avatar: s.avatar || '',
           objective: s.objective || '',
           stats: {
-            publications: s.stat_publications || 0,
-            projects: s.stat_projects || 0,
-            awards: s.stat_awards || 0,
-            certifications: s.stat_certifications || 0,
+            publications: allData.pubCount || s.stat_publications || 0,
+            projects: allData.projCount || s.stat_projects || 0,
+            awards: allData.awardCount || s.stat_awards || 0,
+            certifications: allData.certCount || s.stat_certifications || 0,
           },
           socials: {
             github: s.social_github || '',
@@ -442,17 +447,6 @@ function buildApp() {
           researchMethods: splitCommas(s.skills_research_methods),
         },
         spokenLanguages: langs.map((l) => ({ name: l.name, level: l.level })),
-        personalInfo: {
-          fatherName: s.father_name || '',
-          motherName: s.mother_name || '',
-          dob: s.dob || '',
-          religion: s.religion || '',
-          nid: s.nid || '',
-          maritalStatus: s.marital_status || '',
-          bloodGroup: s.blood_group || '',
-          nationality: s.nationality || '',
-          address: s.address || s.location || 'Rajshahi, Bangladesh',
-        },
         teaching: {
           philosophy: s.teaching_philosophy || '',
           roles: roles.map((r) => ({ title: r.title, desc: r.description })),
@@ -463,6 +457,47 @@ function buildApp() {
         cvLastUpdated: s.cv_last_updated || '',
         cvDownloadUrl: s.cv_download_url || '',
       });
+    } catch (err) { next(err); }
+  });
+
+  // Teaching data (same shape as settings.teaching, plus courses).
+  // Frontend reads teaching via /api/portfolio settings, but a dedicated
+  // endpoint keeps teaching.html/API consumers from hitting a 404.
+  app.get('/api/teaching', async (req, res, next) => {
+    try {
+      const sql = getSql();
+      const [allData] = await sql`
+        SELECT
+          (SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT * FROM site_settings WHERE id = 1) t) AS "settingsRow",
+          (SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT * FROM teaching_roles ORDER BY sort_order ASC, id ASC) t) AS "roles",
+          (SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT * FROM teaching_areas ORDER BY sort_order ASC, id ASC) t) AS "areas",
+          (SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT * FROM courses ORDER BY sort_order ASC, id ASC) t) AS "courseRows"
+      `;
+      const s = (allData.settingsRow || [])[0] || {};
+      res.json({
+        philosophy: s.teaching_philosophy || '',
+        roles: (allData.roles || []).map((r) => ({ title: r.title, desc: r.description })),
+        areas: (allData.areas || []).map((a) => ({ topic: a.topic, desc: a.description })),
+        mentoringText: s.teaching_mentoring_text || '',
+        courses: (allData.courseRows || []).map((r) => serializeRow('courses', r)),
+      });
+    } catch (err) { next(err); }
+  });
+
+  // Frontend api.js calls these; they previously 404'd into fallback data.
+  app.get('/api/research-interests', async (req, res, next) => {
+    try {
+      const sql = getSql();
+      const rows = await sql`SELECT * FROM research_interests ORDER BY sort_order ASC, id ASC`;
+      res.json(rows.map((r) => ({ icon: r.icon, topic: r.topic, desc: r.description })));
+    } catch (err) { next(err); }
+  });
+
+  app.get('/api/spoken-languages', async (req, res, next) => {
+    try {
+      const sql = getSql();
+      const rows = await sql`SELECT * FROM spoken_languages ORDER BY sort_order ASC, id ASC`;
+      res.json(rows.map((r) => ({ name: r.name, level: r.level })));
     } catch (err) { next(err); }
   });
 
