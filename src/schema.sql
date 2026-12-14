@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS site_settings (
   location TEXT DEFAULT '',
   avatar TEXT DEFAULT '',
   hero_status_text TEXT DEFAULT 'Open to research',
+  hero_typewriter_phrases TEXT DEFAULT '',
   objective TEXT DEFAULT '',
   stat_publications INTEGER DEFAULT 0,
   stat_projects INTEGER DEFAULT 0,

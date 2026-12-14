@@ -18,6 +18,7 @@ async function ensureTables(sql) {
       await sql`ALTER TABLE publications ADD COLUMN IF NOT EXISTS featured BOOLEAN DEFAULT FALSE`;
       await sql`ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS research_statement_text TEXT DEFAULT ''`;
       await sql`ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS social_x TEXT DEFAULT ''`;
+      await sql`ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS hero_typewriter_phrases TEXT DEFAULT ''`;
     } catch (migErr) {
       // ignore if already present or permission issue
     }
@@ -57,6 +58,18 @@ const PUBLIC_API_KEYS = [
   'education', 'experience', 'publications', 'projects', 'certifications',
   'awards', 'activities', 'courses', 'blog', 'references', 'spotlights', 'about-pills',
 ];
+
+const DEFAULT_TYPEWRITER_PHRASES = [
+  'Graduate Researcher – Computer Vision & AI',
+  'Deep Learning Architect',
+  'Medical Image Analysis',
+  'Explainable AI Researcher',
+  "Seeking Master's/PhD - Fall 2027",
+];
+function typewriterPhrases(value) {
+  const phrases = splitLines(value);
+  return phrases.length ? phrases : DEFAULT_TYPEWRITER_PHRASES;
+}
 
 function buildApp() {
   const app = express();
@@ -319,6 +332,7 @@ function buildApp() {
             name: s.name || '', title: s.title || '', email: s.email || '',
             phone: s.phone || '', location: s.location || '', avatar: s.avatar || '',
             heroStatusText: s.hero_status_text || 'Open to research',
+            typewriterPhrases: typewriterPhrases(s.hero_typewriter_phrases),
             objective: s.objective || '',
             stats: {
               publications: pubRows.length || s.stat_publications || 0,
@@ -424,6 +438,8 @@ function buildApp() {
           phone: s.phone || '',
           location: s.location || '',
           avatar: s.avatar || '',
+          heroStatusText: s.hero_status_text || 'Open to research',
+          typewriterPhrases: typewriterPhrases(s.hero_typewriter_phrases),
           objective: s.objective || '',
           stats: {
             publications: allData.pubCount || s.stat_publications || 0,
@@ -1174,6 +1190,7 @@ function buildApp() {
       const sql = getSql();
       const [row] = await sql`SELECT * FROM site_settings WHERE id = 1`;
       const s = row || {};
+      if (!s.hero_typewriter_phrases) s.hero_typewriter_phrases = DEFAULT_TYPEWRITER_PHRASES.join('\n');
       res.send(layout({
         title: 'Site Settings', authed: true,
         body: `<h1>Site Settings</h1>
@@ -1448,6 +1465,7 @@ const GALLERY_EVENT_FIELDS = [
 const SETTINGS_FIELDS = [
   { key: 'name', label: 'Name', type: 'text', group: 'Profile & Contact' },
   { key: 'title', label: 'Headline / Title', type: 'text', group: 'Profile & Contact' },
+  { key: 'hero_typewriter_phrases', label: 'Hero Typewriter Phrases (one phrase per line)', type: 'textarea', group: 'Profile & Contact' },
   { key: 'email', label: 'Email', type: 'text', group: 'Profile & Contact' },
   { key: 'phone', label: 'Phone', type: 'text', group: 'Profile & Contact' },
   { key: 'location', label: 'Location', type: 'text', group: 'Profile & Contact' },
