@@ -26,11 +26,11 @@ async function ensureTables(sql) {
       "ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS social_x TEXT DEFAULT ''",
       "ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS hero_typewriter_phrases TEXT DEFAULT ''",
     ];
-    for (const stmt of alters) {
+    await Promise.all(alters.map(async (stmt) => {
       try { await sql(stmt); } catch (migErr) {
         console.error('Column migration failed:', stmt, '-', migErr.message);
       }
-    }
+    }));
 
     const check = await sql("SELECT 1 FROM information_schema.tables WHERE table_name = 'admin_users' LIMIT 1");
     if (check && check.length > 0) return;
@@ -83,12 +83,17 @@ async function queryDroppingMissingColumns(makeQuery, fields) {
 // Filter admin fields to columns that actually exist in the live table, so
 // the INSERT/UPDATE is built once with the right shape instead of failing
 // on a missing column first.
+const tableColumnsCache = new Map();
 async function existingFieldSubset(sql, table, fields) {
   try {
-    const rows = await sql(
-      'SELECT column_name FROM information_schema.columns WHERE table_name = $1',
-      [table]
-    );
+    let rows = tableColumnsCache.get(table);
+    if (!rows) {
+      rows = await sql(
+        'SELECT column_name FROM information_schema.columns WHERE table_name = $1',
+        [table]
+      );
+      if (rows && rows.length) tableColumnsCache.set(table, rows);
+    }
     if (!rows || !rows.length) return fields;
     const cols = new Set(rows.map((r) => r.column_name));
     return fields.filter((f) => cols.has(f.key));
@@ -96,6 +101,32 @@ async function existingFieldSubset(sql, table, fields) {
     console.warn('Column check failed for', table, '-', err.message);
     return fields;
   }
+}
+
+
+// Columns for admin list pages: everything the table renders, minus heavy
+// base64 image columns that made list pages download megabytes from Neon.
+// Column list is cached per table after the first lookup.
+async function listColumns(sql, resource) {
+  const heavy = new Set(['image', 'avatar', 'src', 'image_file']);
+  let rows = tableColumnsCache.get(resource.table);
+  if (!rows) {
+    try {
+      rows = await sql(
+        'SELECT column_name FROM information_schema.columns WHERE table_name = $1',
+        [resource.table]
+      );
+      if (rows && rows.length) tableColumnsCache.set(resource.table, rows);
+    } catch (e) { rows = null; }
+  }
+  if (!rows || !rows.length) return '*';
+  const existing = new Set(rows.map((r) => r.column_name));
+  const cols = ['id', 'sort_order'].filter((c) => existing.has(c));
+  for (const f of resource.fields.slice(0, 4)) {
+    if (!heavy.has(f.key) && existing.has(f.key) && !cols.includes(f.key)) cols.push(f.key);
+  }
+  if (existing.has('category') && !cols.includes('category')) cols.push('category');
+  return cols.length ? cols.join(', ') : '*';
 }
 
 // Resources that get a generic, auto-generated admin CRUD screen. Gallery
@@ -880,7 +911,7 @@ function buildApp() {
     try {
       const sql = getSql();
       await ensureTables(sql);
-      const rows = await sql(`SELECT * FROM projects ORDER BY sort_order ASC, id ASC`);
+      const rows = await sql(`SELECT ${await listColumns(sql, RESOURCES.projects)} FROM projects ORDER BY sort_order ASC, id ASC`);
       
       const researchRows = rows.filter(r => r.category === 'research' || r.category === 'thesis');
       const devRows = rows.filter(r => r.category === 'development');
@@ -913,14 +944,14 @@ function buildApp() {
           let rows = [];
           const whereClause = resource.where ? `WHERE ${resource.where}` : '';
           try {
-            rows = await sql(`SELECT * FROM ${resource.table} ${whereClause} ORDER BY sort_order ASC, id ASC`);
+            rows = await sql(`SELECT ${await listColumns(sql, resource)} FROM ${resource.table} ${whereClause} ORDER BY sort_order ASC, id ASC`);
           } catch (queryErr) {
             if (queryErr.message && queryErr.message.includes('does not exist')) {
               // Force table creation and retry
               tablesEnsured = false;
               await ensureTables(sql);
               try {
-                rows = await sql(`SELECT * FROM ${resource.table} ${whereClause} ORDER BY sort_order ASC, id ASC`);
+                rows = await sql(`SELECT ${await listColumns(sql, resource)} FROM ${resource.table} ${whereClause} ORDER BY sort_order ASC, id ASC`);
               } catch (retryErr) {
                 rows = [];
               }
