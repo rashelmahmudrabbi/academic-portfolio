@@ -807,7 +807,7 @@ function layout({ title, authed, body, flash }) {
         for (const input of fileInputs) {
           if (input.files && input.files.length > 0) {
             const file = input.files[0];
-            if (file.type.startsWith('image/') && file.size > 1.5 * 1024 * 1024) {
+            if (file.type.startsWith('image/') && file.size > 300 * 1024) {
               needsCompression = true;
             }
           }
@@ -824,7 +824,7 @@ function layout({ title, authed, body, flash }) {
           for (const input of fileInputs) {
             if (input.files && input.files.length > 0) {
               const file = input.files[0];
-              if (file.type.startsWith('image/') && file.size > 1.5 * 1024 * 1024) {
+              if (file.type.startsWith('image/') && file.size > 300 * 1024) {
                 const dataUrl = await new Promise((resolve) => {
                   const reader = new FileReader();
                   reader.onload = (ev) => {
@@ -832,7 +832,7 @@ function layout({ title, authed, body, flash }) {
                     img.onload = () => {
                       const canvas = document.createElement('canvas');
                       let width = img.width; let height = img.height;
-                      const maxDim = 1600;
+                      const maxDim = 1200;
                       if (width > maxDim || height > maxDim) {
                         if (width > height) { height *= maxDim / width; width = maxDim; }
                         else { width *= maxDim / height; height = maxDim; }
@@ -840,7 +840,8 @@ function layout({ title, authed, body, flash }) {
                       canvas.width = width; canvas.height = height;
                       const ctx = canvas.getContext('2d');
                       ctx.drawImage(img, 0, 0, width, height);
-                      resolve(canvas.toDataURL('image/jpeg', 0.8));
+                      const webp = canvas.toDataURL('image/webp', 0.82);
+                      resolve(webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.82));
                     };
                     img.src = ev.target.result;
                   };

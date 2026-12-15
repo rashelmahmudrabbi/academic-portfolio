@@ -289,9 +289,9 @@ const RESOURCES = {
       { key: 'title', label: 'Highlight Title', type: 'text' },
       { key: 'description', label: 'Short Description', type: 'textarea' },
       { key: 'tag', label: 'Tag (e.g. Journal Paper, Medical Image AI)', type: 'text' },
-      { key: 'image_file', label: 'Browse / Upload Thumbnail Photo (Supports JPG, PNG, WebP)', type: 'file' },
+      { key: 'image_file', label: 'Upload Spotlight Image — landscape 16:9, min 1200×675 (auto-compressed)', type: 'file' },
       { key: 'image', label: 'Or Photo / Thumbnail URL (If not browsing a local file)', type: 'text' },
-      { key: 'link_url', label: 'Action Link URL (e.g. publications/index.html)', type: 'text' },
+      { key: 'link_url', label: 'Action Link URL (e.g. publications.html or https://...)', type: 'text' },
       { key: 'link_label', label: 'Link Button Text (e.g. View Paper, Explore)', type: 'text' },
     ],
     serialize: (row) => ({
