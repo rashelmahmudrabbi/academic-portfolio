@@ -1010,7 +1010,7 @@ function buildApp() {
         await queryDroppingMissingColumns(async (activeFields) => {
           const setSql = activeFields.map((f, i) => `${f.key} = $${i + 2}`).join(', ');
           await sql(
-            `UPDATE ${resource.table} SET sort_order = $1${setSql ? ', ' + setSql : ''} WHERE id = ${activeFields.length + 2}`,
+            `UPDATE ${resource.table} SET sort_order = $1${setSql ? ', ' + setSql : ''} WHERE id = $${activeFields.length + 2}`,
             [order, ...activeFields.map((f) => values[f.key]), req.params.id]
           );
         }, dbFields);
