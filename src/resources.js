@@ -8,6 +8,17 @@
 // (/admin/<key>). `column` is the actual Postgres column name when it
 // differs from `key` (e.g. avoiding the reserved word-adjacent `order`).
 
+// Uploaded images are stored as base64 data URIs. Never ship those inline
+// in JSON (a single certificate photo made /api/certifications ~489 KB and
+// the frontend fetch timed out, hiding new certificates); point at the
+// image endpoint instead.
+function imageUrl(table, row) {
+  const v = row.image || '';
+  return v.startsWith('data:image/')
+    ? `https://acportfolio-backend.vercel.app/api/image/${table}/${row.id}/image`
+    : v;
+}
+
 const RESOURCES = {
   education: {
     table: 'education',
@@ -118,7 +129,7 @@ const RESOURCES = {
       title: row.title,
       issuer: row.issuer,
       year: row.year,
-      image: row.image,
+      image: imageUrl('certifications', row),
       verifyLink: row.verify_link,
       pdfLink: row.pdf_link,
       order: row.sort_order,
@@ -135,6 +146,14 @@ const RESOURCES = {
       { key: 'image_file', label: 'Upload Award Photo (PNG/JPG)', type: 'file' },
       { key: 'image', label: 'Or Image Path/URL', type: 'text' },
     ],
+    serialize: (row) => ({
+      id: row.id,
+      title: row.title,
+      org: row.org,
+      year: row.year,
+      image: imageUrl('awards', row),
+      order: row.sort_order,
+    }),
   },
 
   activities: {
@@ -282,7 +301,7 @@ const RESOURCES = {
       title: row.title,
       description: row.description,
       tag: row.tag,
-      image: row.image,
+      image: imageUrl('spotlights', row),
       linkUrl: row.link_url,
       linkLabel: row.link_label,
       order: row.sort_order,
