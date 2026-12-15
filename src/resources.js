@@ -213,6 +213,11 @@ const RESOURCES = {
       { key: 'phone', label: 'Phone', type: 'text' },
       { key: 'email', label: 'Email', type: 'text' },
     ],
+    // Privacy: referee phone/email stay in admin only, never in public API
+    serialize: (row) => ({
+      id: row.id, name: row.name, role: row.role, org: row.org, note: row.note,
+      order: row.sort_order,
+    }),
   },
 
   // --- Nested under Site Settings (still simple order-only lists) ---
