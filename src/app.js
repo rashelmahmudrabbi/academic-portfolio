@@ -58,15 +58,43 @@ async function ensureTables(sql) {
 // the whole save, drop the missing column and retry so the record is saved.
 async function queryDroppingMissingColumns(makeQuery, fields) {
   let active = [...fields];
+  let bindRetries = 0;
   while (true) {
     try {
       return await makeQuery(active);
     } catch (err) {
-      const m = /column "([^"]+)".*does not exist/.exec((err && err.message) || '');
+      const msg = (err && err.message) || '';
+      // Neon pooled connections can occasionally bind against a stale
+      // unnamed prepared statement from an earlier query shape; a plain
+      // retry lands on a fresh parse.
+      if (/bind message supplies \d+ parameters/.test(msg) && bindRetries < 2) {
+        bindRetries += 1;
+        console.warn('Retrying save after prepared-statement bind mismatch');
+        continue;
+      }
+      const m = /column "([^"]+)".*does not exist/.exec(msg);
       if (!m || !active.some((f) => f.key === m[1])) throw err;
       console.warn('Saving without missing column:', m[1]);
       active = active.filter((f) => f.key !== m[1]);
     }
+  }
+}
+
+// Filter admin fields to columns that actually exist in the live table, so
+// the INSERT/UPDATE is built once with the right shape instead of failing
+// on a missing column first.
+async function existingFieldSubset(sql, table, fields) {
+  try {
+    const rows = await sql(
+      'SELECT column_name FROM information_schema.columns WHERE table_name = $1',
+      [table]
+    );
+    if (!rows || !rows.length) return fields;
+    const cols = new Set(rows.map((r) => r.column_name));
+    return fields.filter((f) => cols.has(f.key));
+  } catch (err) {
+    console.warn('Column check failed for', table, '-', err.message);
+    return fields;
   }
 }
 
@@ -929,7 +957,8 @@ function buildApp() {
           const b64 = req.file.buffer.toString('base64');
           values.image = `data:${req.file.mimetype};base64,${b64}`;
         }
-        const dbFields = resource.fields.filter(f => f.key !== 'image_file');
+        const dbFields = await existingFieldSubset(sql, resource.table,
+          resource.fields.filter(f => f.key !== 'image_file'));
         const order = Number(req.body.order) || 0;
         await queryDroppingMissingColumns(async (activeFields) => {
           const cols = ['sort_order', ...activeFields.map((f) => f.key)];
@@ -975,7 +1004,8 @@ function buildApp() {
             if (existing && existing.image) values.image = existing.image;
           } catch (imgErr) { /* column may not exist, ignore */ }
         }
-        const dbFields = resource.fields.filter(f => f.key !== 'image_file');
+        const dbFields = await existingFieldSubset(sql, resource.table,
+          resource.fields.filter(f => f.key !== 'image_file'));
         const order = Number(req.body.order) || 0;
         await queryDroppingMissingColumns(async (activeFields) => {
           const setSql = activeFields.map((f, i) => `${f.key} = $${i + 2}`).join(', ');
@@ -1258,10 +1288,11 @@ function buildApp() {
         if (existing && existing.avatar) values.avatar = existing.avatar;
       }
 
-      const dbFields = SETTINGS_FIELDS.filter(f => f.key !== 'avatar_file');
+      const dbFields = await existingFieldSubset(sql, 'site_settings',
+        SETTINGS_FIELDS.filter(f => f.key !== 'avatar_file'));
       await queryDroppingMissingColumns(async (activeFields) => {
         const cols = activeFields.map((f) => f.key);
-        const setSql = cols.map((c, i) => `${c} = ${i + 2}`).join(', ');
+        const setSql = cols.map((c, i) => `${c} = $${i + 2}`).join(', ');
         const params = [1, ...cols.map((c) => values[c])];
         await sql(
           `INSERT INTO site_settings (id, ${cols.join(', ')}) VALUES (${params.map((_, i) => `$${i + 1}`).join(', ')})
