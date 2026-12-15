@@ -69,7 +69,7 @@ const RESOURCES = {
       abstract: row.abstract,
       doiLink: row.doi_link,
       pdfLink: row.pdf_link,
-      featured: row.featured,
+      featured: row.featured ?? false,
       order: row.sort_order,
     }),
   },

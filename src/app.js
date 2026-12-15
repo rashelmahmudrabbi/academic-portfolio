@@ -9,18 +9,27 @@ const auth = require('./auth');
 const { layout, renderForm, renderTable, esc, renderCvAdmin, renderAboutAdmin } = require('./views');
 
 let tablesEnsured = false;
+let ensureTablesPromise = null;
 async function ensureTables(sql) {
   if (tablesEnsured) return;
-  tablesEnsured = true;
+  if (ensureTablesPromise) return ensureTablesPromise;
+  ensureTablesPromise = (async () => {
   try {
-    // Always run safe column additions so newly added columns are applied without manual DB manipulation
-    try {
-      await sql`ALTER TABLE publications ADD COLUMN IF NOT EXISTS featured BOOLEAN DEFAULT FALSE`;
-      await sql`ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS research_statement_text TEXT DEFAULT ''`;
-      await sql`ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS social_x TEXT DEFAULT ''`;
-      await sql`ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS hero_typewriter_phrases TEXT DEFAULT ''`;
-    } catch (migErr) {
-      // ignore if already present or permission issue
+    // Always run safe column additions so newly added columns are applied
+    // without manual DB manipulation. Each ALTER runs separately so one
+    // failure cannot block the rest, and failures are logged, not hidden.
+    const alters = [
+      "ALTER TABLE publications ADD COLUMN IF NOT EXISTS featured BOOLEAN DEFAULT FALSE",
+      "ALTER TABLE projects ADD COLUMN IF NOT EXISTS featured BOOLEAN DEFAULT FALSE",
+      "ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS featured BOOLEAN DEFAULT FALSE",
+      "ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS research_statement_text TEXT DEFAULT ''",
+      "ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS social_x TEXT DEFAULT ''",
+      "ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS hero_typewriter_phrases TEXT DEFAULT ''",
+    ];
+    for (const stmt of alters) {
+      try { await sql(stmt); } catch (migErr) {
+        console.error('Column migration failed:', stmt, '-', migErr.message);
+      }
     }
 
     const check = await sql("SELECT 1 FROM information_schema.tables WHERE table_name = 'admin_users' LIMIT 1");
@@ -38,6 +47,26 @@ async function ensureTables(sql) {
     }
   } catch (e) {
     console.error('Schema auto-migration notice:', e.message);
+  }
+  tablesEnsured = true;
+  })();
+  try { await ensureTablesPromise; } finally { ensureTablesPromise = null; }
+}
+
+// If the production DB user cannot ALTER TABLE, a newer admin field (e.g.
+// publications.featured) may not exist as a column yet. Instead of failing
+// the whole save, drop the missing column and retry so the record is saved.
+async function queryDroppingMissingColumns(makeQuery, fields) {
+  let active = [...fields];
+  while (true) {
+    try {
+      return await makeQuery(active);
+    } catch (err) {
+      const m = /column "([^"]+)".*does not exist/.exec((err && err.message) || '');
+      if (!m || !active.some((f) => f.key === m[1])) throw err;
+      console.warn('Saving without missing column:', m[1]);
+      active = active.filter((f) => f.key !== m[1]);
+    }
   }
 }
 
@@ -891,6 +920,7 @@ function buildApp() {
     app.post(`/admin/${key}/new`, upload.single('image_file'), async (req, res, next) => {
       try {
         const sql = getSql();
+        await ensureTables(sql);
         const values = extractValues(resource.fields, req.body);
         const hasImageField = resource.fields.some(f => f.key === 'image_file');
         if (req.body.image_file_b64) {
@@ -901,12 +931,14 @@ function buildApp() {
         }
         const dbFields = resource.fields.filter(f => f.key !== 'image_file');
         const order = Number(req.body.order) || 0;
-        const cols = ['sort_order', ...dbFields.map((f) => f.key)];
-        const placeholders = cols.map((_, i) => `$${i + 1}`).join(', ');
-        await sql(
-          `INSERT INTO ${resource.table} (${cols.join(', ')}) VALUES (${placeholders})`,
-          [order, ...dbFields.map((f) => values[f.key])]
-        );
+        await queryDroppingMissingColumns(async (activeFields) => {
+          const cols = ['sort_order', ...activeFields.map((f) => f.key)];
+          const placeholders = cols.map((_, i) => `$${i + 1}`).join(', ');
+          await sql(
+            `INSERT INTO ${resource.table} (${cols.join(', ')}) VALUES (${placeholders})`,
+            [order, ...activeFields.map((f) => values[f.key])]
+          );
+        }, dbFields);
         res.redirect(`/admin/${key}`);
       } catch (err) { next(err); }
     });
@@ -928,6 +960,7 @@ function buildApp() {
     app.post(`/admin/${key}/:id/edit`, upload.single('image_file'), async (req, res, next) => {
       try {
         const sql = getSql();
+        await ensureTables(sql);
         const values = extractValues(resource.fields, req.body);
         const hasImageField = resource.fields.some(f => f.key === 'image_file');
         if (req.body.image_file_b64) {
@@ -944,11 +977,13 @@ function buildApp() {
         }
         const dbFields = resource.fields.filter(f => f.key !== 'image_file');
         const order = Number(req.body.order) || 0;
-        const setSql = dbFields.map((f, i) => `${f.key} = $${i + 2}`).join(', ');
-        await sql(
-          `UPDATE ${resource.table} SET sort_order = $1, ${setSql} WHERE id = $${dbFields.length + 2}`,
-          [order, ...dbFields.map((f) => values[f.key]), req.params.id]
-        );
+        await queryDroppingMissingColumns(async (activeFields) => {
+          const setSql = activeFields.map((f, i) => `${f.key} = $${i + 2}`).join(', ');
+          await sql(
+            `UPDATE ${resource.table} SET sort_order = $1${setSql ? ', ' + setSql : ''} WHERE id = ${activeFields.length + 2}`,
+            [order, ...activeFields.map((f) => values[f.key]), req.params.id]
+          );
+        }, dbFields);
         res.redirect(`/admin/${key}`);
       } catch (err) { next(err); }
     });
@@ -1224,14 +1259,16 @@ function buildApp() {
       }
 
       const dbFields = SETTINGS_FIELDS.filter(f => f.key !== 'avatar_file');
-      const cols = dbFields.map((f) => f.key);
-      const setSql = cols.map((c, i) => `${c} = $${i + 2}`).join(', ');
-      const params = [1, ...cols.map((c) => values[c])];
-      await sql(
-        `INSERT INTO site_settings (id, ${cols.join(', ')}) VALUES (${params.map((_, i) => `$${i + 1}`).join(', ')})
-         ON CONFLICT (id) DO UPDATE SET ${setSql}`,
-        params
-      );
+      await queryDroppingMissingColumns(async (activeFields) => {
+        const cols = activeFields.map((f) => f.key);
+        const setSql = cols.map((c, i) => `${c} = ${i + 2}`).join(', ');
+        const params = [1, ...cols.map((c) => values[c])];
+        await sql(
+          `INSERT INTO site_settings (id, ${cols.join(', ')}) VALUES (${params.map((_, i) => `$${i + 1}`).join(', ')})
+           ON CONFLICT (id) DO UPDATE SET ${setSql}`,
+          params
+        );
+      }, dbFields);
       res.redirect('/admin/settings');
     } catch (err) { next(err); }
   });
